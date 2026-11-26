@@ -1,9 +1,11 @@
 # Docker image blueprint for Symfony development
 
-To simply update the running Symfony application run 
+To simply update the running Symfony application run
 
 ```bash
-./deploy.sh main/prod
+./deploy.sh            # branch from DEPLOY_BRANCH in .env
+./deploy.sh my-branch  # or explicitly
+./deploy.sh --dry-run  # show what would happen
 ```
 
 in the main directory.
@@ -24,6 +26,21 @@ cp .env.dist .env
 
 The `.env` is not in git. On a server with an existing database, its `MYSQL_*` values must match that database -
 MariaDB only reads them when its data directory is still empty.
+
+Project-specific settings in `.env`:
+
+| Variable | Purpose |
+|---|---|
+| `APP_SECRET` | Symfony secret, e.g. `openssl rand -hex 16` |
+| `WORKER_TRANSPORTS` | Messenger transport(s) the worker consumes: `async` (queued mails), `scheduler_<name>` (Symfony Scheduler) or several separated by spaces |
+| `DEPLOY_BRANCH` | branch `deploy.sh` deploys when called without argument |
+| `HEALTH_URL` | URL checked after each deploy (empty = skip) |
+
+Web (`APACHE_PORT`) and database (`MYSQL_PORT`) are bound to `127.0.0.1` only: the web app is reached through the nginx on the host (see `nginx.conf`), the database e.g. via SSH tunnel.
+
+Recurring jobs: use Symfony Scheduler in the app and set `WORKER_TRANSPORTS=scheduler_<name>` - no host crontab needed.
+
+The app needs a `public/.htaccess` for Apache (`composer require symfony/apache-pack`).
 
 Run:
 

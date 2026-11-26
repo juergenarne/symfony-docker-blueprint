@@ -10,14 +10,15 @@ BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SYMFONY_DIR="$BASE_DIR/symfony"
 BACKUP_DIR="$BASE_DIR/backups"
 
-DEFAULT_BRANCH="main/prod"
+# Fallback, falls weder Argument noch DEPLOY_BRANCH in .env gesetzt ist
+DEFAULT_BRANCH="main"
 
 WEB_SERVICE="web"
 DB_SERVICE="db"
 WORKER_SERVICE="worker"
 
 DRY_RUN=false
-BRANCH="$DEFAULT_BRANCH"
+BRANCH=""
 
 # ============================================
 # COLORS
@@ -65,6 +66,15 @@ on_error() {
 
 trap 'on_error $LINENO' ERR
 
+# Liest einen Wert aus der .env (ohne sie auszuführen); leer, wenn nicht gesetzt
+env_wert() {
+    local zeile
+    zeile="$(grep -E "^$1=" "$BASE_DIR/.env" 2>/dev/null | tail -n 1 || true)"
+    zeile="${zeile#*=}"
+    zeile="${zeile%\"}"; zeile="${zeile#\"}"
+    printf '%s' "$zeile"
+}
+
 # ============================================
 # ARGUMENTS
 # ============================================
@@ -76,6 +86,7 @@ for arg in "$@"; do
             ;;
         --help|-h)
             echo "Usage: ./deploy.sh [branch] [--dry-run]"
+            echo "Ohne Branch gilt DEPLOY_BRANCH aus .env (sonst $DEFAULT_BRANCH)."
             exit 0
             ;;
         -*)
@@ -87,6 +98,13 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+# Branch: Argument > DEPLOY_BRANCH aus .env > Fallback
+if [[ -z "$BRANCH" ]]; then
+    BRANCH="$(env_wert DEPLOY_BRANCH)"
+    BRANCH="${BRANCH:-$DEFAULT_BRANCH}"
+fi
+HEALTH_URL="$(env_wert HEALTH_URL)"
 
 # ============================================
 # START
@@ -124,8 +142,8 @@ if [[ ! -f "$BASE_DIR/.env" ]]; then
     exit 1
 fi
 
-if grep -qE '^MYSQL_(ROOT_)?PASSWORD=(CHANGE_ME|password)?$' "$BASE_DIR/.env"; then
-    error ".env enthält noch Platzhalter-Passwörter (CHANGE_ME/password)!"
+if grep -qE '^(MYSQL_(ROOT_)?PASSWORD|APP_SECRET)=(CHANGE_ME|password)?$' "$BASE_DIR/.env"; then
+    error ".env enthält noch Platzhalter (CHANGE_ME/password/leer) bei Passwörtern oder APP_SECRET!"
     exit 1
 fi
 
@@ -165,12 +183,11 @@ if [[ "$DRY_RUN" == true ]]; then
     echo "1. Git-Branch $BRANCH aktualisieren"
     echo "2. MariaDB-Backup erstellen"
     echo "3. Composer-Abhängigkeiten installieren"
-    echo "4. Importmap-Abhängigkeiten installieren"
-    echo "5. Symfony Assets kompilieren"
-    echo "6. Doctrine-Migrationen ausführen"
-    echo "7. Symfony Cache aktualisieren"
-    echo "8. Web-Container und Mail-Worker neu starten"
-    echo "9. Anwendung überprüfen"
+    echo "4. Importmap/Assets (nur falls AssetMapper genutzt wird)"
+    echo "5. Doctrine-Migrationen ausführen"
+    echo "6. Symfony Cache aktualisieren"
+    echo "7. Web-Container und Worker neu starten"
+    echo "8. Anwendung überprüfen (${HEALTH_URL:-keine HEALTH_URL – übersprungen})"
 
     echo
     success "Dry-run abgeschlossen"
@@ -282,32 +299,36 @@ docker compose exec -T \
 success "Composer abgeschlossen"
 
 # ============================================
-# 8. IMPORTMAP
+# 8. IMPORTMAP + ASSET MAPPER (nur wenn genutzt)
 # ============================================
 
-info "Installiere Importmap-Abhängigkeiten..."
+if [[ -f "$SYMFONY_DIR/importmap.php" ]]; then
+    info "Installiere Importmap-Abhängigkeiten..."
 
-docker compose exec -T \
-    -e APP_ENV=prod \
-    -e APP_DEBUG=0 \
-    "$WEB_SERVICE" \
-    php bin/console importmap:install --env=prod
+    docker compose exec -T \
+        -e APP_ENV=prod \
+        -e APP_DEBUG=0 \
+        "$WEB_SERVICE" \
+        php bin/console importmap:install --env=prod
 
-success "Importmap aktualisiert"
+    success "Importmap aktualisiert"
+else
+    info "Keine importmap.php – Importmap übersprungen"
+fi
 
-# ============================================
-# 9. ASSET MAPPER
-# ============================================
+if [[ -f "$SYMFONY_DIR/config/packages/asset_mapper.yaml" ]]; then
+    info "Kompiliere Frontend-Assets..."
 
-info "Kompiliere Frontend-Assets..."
+    docker compose exec -T \
+        -e APP_ENV=prod \
+        -e APP_DEBUG=0 \
+        "$WEB_SERVICE" \
+        php bin/console asset-map:compile --env=prod
 
-docker compose exec -T \
-    -e APP_ENV=prod \
-    -e APP_DEBUG=0 \
-    "$WEB_SERVICE" \
-    php bin/console asset-map:compile --env=prod
-
-success "Frontend-Assets kompiliert"
+    success "Frontend-Assets kompiliert"
+else
+    info "Kein AssetMapper – Asset-Kompilierung übersprungen"
+fi
 
 # ============================================
 # 10. DATABASE MIGRATIONS
@@ -346,7 +367,7 @@ docker compose exec -T \
 success "Cache aktualisiert"
 
 # ============================================
-# 12. RESTART WEB CONTAINER + MAIL WORKER
+# 12. RESTART WEB CONTAINER + WORKER
 # ============================================
 
 info "Starte Web-Container neu..."
@@ -355,13 +376,13 @@ docker compose restart "$WEB_SERVICE"
 
 success "Web-Container neu gestartet"
 
-info "Starte Mail-Worker (neu)..."
+info "Starte Worker (neu)..."
 
 # Legt den Worker beim ersten Deploy an, danach Neustart, damit er den neuen Code lädt.
 docker compose up -d "$WORKER_SERVICE"
 docker compose restart "$WORKER_SERVICE"
 
-success "Mail-Worker gestartet"
+success "Worker gestartet"
 
 # ============================================
 # 13. HEALTH CHECK
@@ -374,26 +395,30 @@ sleep 3
 docker compose ps
 
 if [[ -z "$(docker compose ps --status running -q "$WORKER_SERVICE")" ]]; then
-    warning "Mail-Worker läuft nicht - Mails werden nicht verschickt!"
+    warning "Worker läuft nicht - Hintergrundaufgaben (Mails, Zeitpläne) werden nicht ausgeführt!"
     warning "Log: docker compose logs --tail=50 $WORKER_SERVICE"
     exit 1
 fi
 
-success "Mail-Worker läuft"
+success "Worker läuft"
 
-HTTP_CODE="$(curl -k -L -s -o /dev/null -w '%{http_code}' \
-    --max-time 20 \
-    https://buerofueralles.berlin || true)"
-
-echo
-echo "HTTP Status: $HTTP_CODE"
-
-if [[ "$HTTP_CODE" =~ ^(200|301|302)$ ]]; then
-    success "Website erreichbar"
+if [[ -z "$HEALTH_URL" ]]; then
+    warning "Keine HEALTH_URL in .env – Erreichbarkeit nicht geprüft"
 else
-    warning "Website liefert HTTP $HTTP_CODE"
-    warning "Bitte Anwendung prüfen!"
-    exit 1
+    HTTP_CODE="$(curl -k -L -s -o /dev/null -w '%{http_code}' \
+        --max-time 20 \
+        "$HEALTH_URL" || true)"
+
+    echo
+    echo "HTTP Status ($HEALTH_URL): $HTTP_CODE"
+
+    if [[ "$HTTP_CODE" =~ ^(200|301|302)$ ]]; then
+        success "Anwendung erreichbar"
+    else
+        warning "Anwendung liefert HTTP $HTTP_CODE"
+        warning "Bitte Anwendung prüfen!"
+        exit 1
+    fi
 fi
 
 # ============================================
