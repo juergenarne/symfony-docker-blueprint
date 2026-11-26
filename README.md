@@ -4,6 +4,20 @@
 
 Ein `git pull` allein ändert an laufenden Containern **nichts**. Die neue Konfiguration greift erst, wenn Container neu erstellt werden (`docker compose up -d`; `deploy.sh` erstellt nur den `worker` neu, `web` wird nur neu gestartet und behält die alte Konfiguration).
 
+### 🔴 Wichtig bei mehreren Projekten auf einem Server: Netzwerk-Kollision
+
+Bis zu diesem Stand hieß das Docker-Netz **fest** `symfony-network`. Laufen mehrere Blueprint-Projekte auf einem Server, teilen sie sich dieses Netz – und der Dienstname `db` zeigt dann zufällig auf die Datenbank **eines anderen Projekts** (Fehler wie `Access denied for user …`). Jetzt heißt das Netz `${APP_NAME}-network`.
+
+Prüfen, ob ein Server betroffen ist:
+```bash
+docker network inspect symfony-network --format '{{range .Containers}}{{.Name}} {{end}}'
+```
+Stehen dort Container mehrerer Projekte: in **jedem** dieser Projektordner nach dem `git pull` `docker compose down && docker compose up -d` ausführen (nicht nur `up -d`, damit die Container das alte Netz verlassen). Danach das verwaiste alte Netz entfernen:
+```bash
+docker network rm symfony-network
+```
+`APP_NAME` muss je Projekt eindeutig sein (ist es ohnehin, da die Containernamen davon abhängen).
+
 ### Vor dem `git pull` (bzw. vor dem nächsten Deploy) – `.env` prüfen
 
 1. **`DEPLOY_BRANCH` setzen.** `./deploy.sh` ohne Argument deployt jetzt den Branch aus `DEPLOY_BRANCH` (früher fest `main/prod`; der Wert in der `.env` wurde ignoriert und steht oft noch auf `master`).

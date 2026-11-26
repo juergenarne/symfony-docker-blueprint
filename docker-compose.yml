@@ -1,7 +1,9 @@
 
 networks:
+  # eigenes Netz je Projekt: Mit einem festen Namen teilen sich mehrere Blueprint-Projekte auf einem
+  # Server ein Netz, und der Dienstname "db" zeigt dann zufällig auf die Datenbank eines anderen Projekts.
   symfony-network:
-    name: symfony-network
+    name: ${APP_NAME}-network
     driver: bridge
 
 services:
