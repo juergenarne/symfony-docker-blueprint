@@ -142,8 +142,8 @@ if [[ ! -f "$BASE_DIR/.env" ]]; then
     exit 1
 fi
 
-if grep -qE '^(MYSQL_(ROOT_)?PASSWORD|APP_SECRET)=(CHANGE_ME|password)?$' "$BASE_DIR/.env"; then
-    error ".env enthält noch Platzhalter (CHANGE_ME/password/leer) bei Passwörtern oder APP_SECRET!"
+if grep -qE '^MYSQL_(ROOT_)?PASSWORD=(CHANGE_ME|password)?$' "$BASE_DIR/.env"; then
+    error ".env enthält noch Platzhalter-Passwörter (CHANGE_ME/password)!"
     exit 1
 fi
 

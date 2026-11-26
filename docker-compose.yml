@@ -20,7 +20,6 @@ services:
     environment:
       APP_ENV: ${APP_ENV}
       APP_DEBUG: 0
-      APP_SECRET: ${APP_SECRET}
       DATABASE_URL: "mysql://${MYSQL_USER}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE}?serverVersion=${MARIADB_VERSION}.0-MariaDB&charset=utf8mb4"
     volumes:
       - ./symfony:/var/www/html
@@ -45,7 +44,6 @@ services:
     environment:
       APP_ENV: ${APP_ENV}
       APP_DEBUG: 0
-      APP_SECRET: ${APP_SECRET}
       DATABASE_URL: "mysql://${MYSQL_USER}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE}?serverVersion=${MARIADB_VERSION}.0-MariaDB&charset=utf8mb4"
     volumes:
       - ./symfony:/var/www/html
