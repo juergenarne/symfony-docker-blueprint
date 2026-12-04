@@ -11,7 +11,7 @@ SYMFONY_DIR="$BASE_DIR/symfony"
 BACKUP_DIR="$BASE_DIR/backups"
 
 # Fallback, falls weder Argument noch DEPLOY_BRANCH in .env gesetzt ist
-DEFAULT_BRANCH="main"
+DEFAULT_BRANCH="master"
 
 WEB_SERVICE="web"
 DB_SERVICE="db"
