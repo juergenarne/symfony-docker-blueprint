@@ -91,6 +91,24 @@ Project-specific settings in `.env`:
 | `WORKER_TRANSPORTS` | Messenger transport(s) the worker consumes: `async` (queued mails), `scheduler_<name>` (Symfony Scheduler) or several separated by spaces |
 | `DEPLOY_BRANCH` | branch `deploy.sh` deploys when called without argument |
 | `HEALTH_URL` | URL checked after each deploy (empty = skip) |
+| `NODE_VERSION` | fallback Node version for the npm step, if the app pins none (default `24`) |
+
+### npm / Node in `deploy.sh`
+
+If the app has a `package.json`, `deploy.sh` runs npm after Composer in a throwaway `node:<version>-alpine`
+container (the web image needs no Node). The versions are an optional agreement with the app - the first match wins:
+
+| | 1st | 2nd | Fallback |
+|---|---|---|---|
+| Node | `.nvmrc` / `.node-version` | `engines.node` in `package.json` | `NODE_VERSION` in `.env`, else `24` |
+| npm | `"packageManager": "npm@x.y.z"` | `engines.npm` | the npm bundled with the Node image |
+
+- Usable: fixed versions (`24`, `24.23`, `24.23.0`, with or without `v`), for Node also `lts/*`. Ranges like `^24` or `>=20` are replaced by the fallback with a warning.
+- A pinned version that does not exist as Docker image aborts the deploy.
+- With `package-lock.json`: `npm ci` (exactly the lockfile). Without: `npm install --no-package-lock` plus warning.
+- `npm run build` only runs if the app has a `build` script.
+- Then `sass:build` (if the SymfonyCasts Sass bundle is installed) and `asset-map:compile` (if AssetMapper is used).
+- `./deploy.sh --dry-run` shows which versions would be used.
 
 Web (`APACHE_PORT`) and database (`MYSQL_PORT`) are bound to `127.0.0.1` only: the web app is reached through the nginx on the host (see `nginx.conf`), the database e.g. via SSH tunnel.
 

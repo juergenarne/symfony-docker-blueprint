@@ -13,6 +13,10 @@ BACKUP_DIR="$BASE_DIR/backups"
 # Fallback, falls weder Argument noch DEPLOY_BRANCH in .env gesetzt ist
 DEFAULT_BRANCH="master"
 
+# Fallback für den npm-Schritt, falls weder die App (.nvmrc, .node-version, engines.node)
+# noch NODE_VERSION in .env eine Node-Version vorgibt
+DEFAULT_NODE_VERSION="24"
+
 WEB_SERVICE="web"
 DB_SERVICE="db"
 WORKER_SERVICE="worker"
@@ -73,6 +77,112 @@ env_wert() {
     zeile="${zeile#*=}"
     zeile="${zeile%\"}"; zeile="${zeile#\"}"
     printf '%s' "$zeile"
+}
+
+# ============================================
+# NODE / NPM VERSIONEN
+# ============================================
+# Vereinbarung mit der App (alles optional, erste Fundstelle gewinnt):
+#   Node: .nvmrc > .node-version > engines.node > NODE_VERSION aus .env > DEFAULT_NODE_VERSION
+#   npm:  packageManager ("npm@x.y.z") > engines.npm > npm aus dem Node-Image
+# Verwertbar sind feste Versionen (24, 24.23, 24.23.0, auch mit "v") und für Node "lts/*".
+# Bereiche wie "^24" oder ">=20" werden mit Warnung durch den Fallback ersetzt.
+
+# Liest ein einfaches String-Feld aus einer JSON-Datei, optional nur innerhalb eines Blocks (z. B. engines);
+# leer, wenn nicht vorhanden. Bewusst ohne jq/node, weil beides auf dem Server fehlen kann.
+json_feld() {
+    local datei="$1" feld="$2" block="${3:-}" inhalt
+    [[ -f "$datei" ]] || return 0
+    if [[ -n "$block" ]]; then
+        inhalt="$(sed -n "/\"$block\"[[:space:]]*:/,/}/p" "$datei")"
+    else
+        inhalt="$(cat "$datei")"
+    fi
+    printf '%s' "$inhalt" \
+        | grep -oE "\"$feld\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" \
+        | head -n 1 \
+        | sed -E 's/.*:[[:space:]]*"([^"]*)"$/\1/' || true
+}
+
+# Node-Version in nvm-Schreibweise -> Docker-Tag; leer, wenn nicht verwertbar
+node_tag() {
+    local v="${1//[[:space:]]/}"
+    v="${v#v}"
+    if [[ "$v" == "lts/*" || "$v" == "lts" ]]; then
+        printf 'lts'
+    elif [[ "$v" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+        printf '%s' "$v"
+    fi
+}
+
+# npm-Version (auch "11.6.2+sha512...." aus packageManager) -> feste Version; leer, wenn nicht verwertbar
+npm_tag() {
+    local v="${1//[[:space:]]/}"
+    v="${v#v}"
+    v="${v%%+*}"
+    if [[ "$v" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+        printf '%s' "$v"
+    fi
+}
+
+# Setzt NODE_VERSION/NODE_QUELLE und NPM_VERSION/NPM_QUELLE (NPM_VERSION leer = npm aus dem Image)
+ermittle_node_versionen() {
+    local paket="$SYMFONY_DIR/package.json" roh="" datei
+
+    NODE_VERSION="" NODE_QUELLE="" NPM_VERSION="" NPM_QUELLE=""
+
+    for datei in .nvmrc .node-version; do
+        if [[ -f "$SYMFONY_DIR/$datei" ]]; then
+            roh="$(head -n 1 "$SYMFONY_DIR/$datei")"
+            NODE_QUELLE="$datei"
+            break
+        fi
+    done
+    if [[ -z "$NODE_QUELLE" ]]; then
+        roh="$(json_feld "$paket" node engines)"
+        if [[ -n "$roh" ]]; then NODE_QUELLE="engines.node"; fi
+    fi
+    if [[ -n "$NODE_QUELLE" ]]; then
+        NODE_VERSION="$(node_tag "$roh")"
+        if [[ -z "$NODE_VERSION" ]]; then
+            warning "Node-Version '$roh' aus $NODE_QUELLE nicht verwertbar (erwartet z. B. 24, 24.23.0 oder lts/*) – nehme Fallback"
+        fi
+    fi
+    if [[ -z "$NODE_VERSION" ]]; then
+        roh="$(env_wert NODE_VERSION)"
+        NODE_VERSION="$(node_tag "$roh")"
+        NODE_QUELLE="NODE_VERSION aus .env"
+        if [[ -z "$NODE_VERSION" ]]; then
+            if [[ -n "$roh" ]]; then
+                warning "NODE_VERSION '$roh' aus .env nicht verwertbar – nehme Blueprint-Default"
+            fi
+            NODE_VERSION="$DEFAULT_NODE_VERSION"
+            NODE_QUELLE="Blueprint-Default"
+        fi
+    fi
+
+    roh="$(json_feld "$paket" packageManager)"
+    if [[ -n "$roh" ]]; then
+        if [[ "$roh" == npm@* ]]; then
+            roh="${roh#npm@}"
+            NPM_QUELLE="packageManager"
+        else
+            warning "packageManager '$roh' ist nicht npm – wird ignoriert"
+        fi
+    fi
+    if [[ -z "$NPM_QUELLE" ]]; then
+        roh="$(json_feld "$paket" npm engines)"
+        if [[ -n "$roh" ]]; then NPM_QUELLE="engines.npm"; fi
+    fi
+    if [[ -n "$NPM_QUELLE" ]]; then
+        NPM_VERSION="$(npm_tag "$roh")"
+        if [[ -z "$NPM_VERSION" ]]; then
+            warning "npm-Version '$roh' aus $NPM_QUELLE nicht verwertbar (erwartet z. B. 11.6.2) – nehme npm aus dem Node-Image"
+        fi
+    fi
+    if [[ -z "$NPM_VERSION" ]]; then
+        NPM_QUELLE="aus dem Node-Image"
+    fi
 }
 
 # ============================================
@@ -183,11 +293,18 @@ if [[ "$DRY_RUN" == true ]]; then
     echo "1. Git-Branch $BRANCH aktualisieren"
     echo "2. MariaDB-Backup erstellen"
     echo "3. Composer-Abhängigkeiten installieren"
-    echo "4. Importmap/Assets (nur falls AssetMapper genutzt wird)"
-    echo "5. Doctrine-Migrationen ausführen"
-    echo "6. Symfony Cache aktualisieren"
-    echo "7. Web-Container und Worker neu starten"
-    echo "8. Anwendung überprüfen (${HEALTH_URL:-keine HEALTH_URL – übersprungen})"
+    if [[ -f "$SYMFONY_DIR/package.json" ]]; then
+        ermittle_node_versionen
+        echo "4. npm-Abhängigkeiten installieren (Stand des aktuellen Checkouts):"
+        echo "     Node ${NODE_VERSION} (${NODE_QUELLE}), npm ${NPM_VERSION:-aus Image} (${NPM_QUELLE})"
+    else
+        echo "4. npm (keine package.json – übersprungen)"
+    fi
+    echo "5. Importmap, Sass, Assets (je nachdem, was die App nutzt)"
+    echo "6. Doctrine-Migrationen ausführen"
+    echo "7. Symfony Cache aktualisieren"
+    echo "8. Web-Container und Worker neu starten"
+    echo "9. Anwendung überprüfen (${HEALTH_URL:-keine HEALTH_URL – übersprungen})"
 
     echo
     success "Dry-run abgeschlossen"
@@ -299,7 +416,58 @@ docker compose exec -T \
 success "Composer abgeschlossen"
 
 # ============================================
-# 8. IMPORTMAP + ASSET MAPPER (nur wenn genutzt)
+# 8. NPM (nur wenn die App eine package.json hat)
+# ============================================
+# Läuft in einem Wegwerf-Container mit der vereinbarten Node-Version, damit das Web-Image
+# kein Node braucht. Nach Composer, weil package.json oft auf vendor/ verweist (Symfony UX).
+
+if [[ -f "$SYMFONY_DIR/package.json" ]]; then
+    ermittle_node_versionen
+
+    NODE_IMAGE="node:${NODE_VERSION}-alpine"
+    NPM_CMD="npm"
+    if [[ -n "$NPM_VERSION" ]]; then
+        NPM_CMD="npx --yes npm@${NPM_VERSION}"
+    fi
+
+    info "npm: Node ${NODE_VERSION} (${NODE_QUELLE}), npm ${NPM_VERSION:-aus Image} (${NPM_QUELLE})"
+
+    if ! docker pull -q "$NODE_IMAGE" >/dev/null; then
+        error "Docker-Image $NODE_IMAGE nicht gefunden – Node-Version '${NODE_VERSION}' (${NODE_QUELLE}) prüfen!"
+        exit 1
+    fi
+
+    # npm ci installiert exakt das Lockfile und ändert es nie; ohne Lockfile darf keins entstehen,
+    # sonst ist der Git-Tree beim nächsten Deploy nicht mehr sauber
+    if [[ -f "$SYMFONY_DIR/package-lock.json" || -f "$SYMFONY_DIR/npm-shrinkwrap.json" ]]; then
+        NPM_INSTALL="ci"
+    else
+        warning "Kein package-lock.json – Paketversionen sind nicht exakt reproduzierbar"
+        NPM_INSTALL="install --no-package-lock"
+    fi
+
+    if [[ -z "$(json_feld "$SYMFONY_DIR/package.json" build scripts)" ]]; then
+        info "Kein build-Script in package.json – nur Installation"
+    fi
+
+    docker run --rm \
+        -v "$SYMFONY_DIR":/app \
+        -w /app \
+        --user "$(id -u):$(id -g)" \
+        -e HOME=/tmp \
+        -e npm_config_update_notifier=false \
+        "$NODE_IMAGE" \
+        sh -c "echo \"Tatsächlich: node \$(node -v), npm \$($NPM_CMD -v)\" \
+            && $NPM_CMD $NPM_INSTALL --no-audit --no-fund \
+            && $NPM_CMD run build --if-present"
+
+    success "npm abgeschlossen"
+else
+    info "Keine package.json – npm übersprungen"
+fi
+
+# ============================================
+# 9. IMPORTMAP + SASS + ASSET MAPPER (nur wenn genutzt)
 # ============================================
 
 if [[ -f "$SYMFONY_DIR/importmap.php" ]]; then
@@ -314,6 +482,22 @@ if [[ -f "$SYMFONY_DIR/importmap.php" ]]; then
     success "Importmap aktualisiert"
 else
     info "Keine importmap.php – Importmap übersprungen"
+fi
+
+# SymfonyCasts Sass-Bundle: CSS muss vor asset-map:compile gebaut sein (nutzt ggf. node_modules aus Schritt 8)
+if docker compose exec -T -e APP_ENV=prod -e APP_DEBUG=0 "$WEB_SERVICE" \
+        php bin/console list sass --raw --env=prod 2>/dev/null | grep '^sass:build' >/dev/null; then
+    info "Baue Sass..."
+
+    docker compose exec -T \
+        -e APP_ENV=prod \
+        -e APP_DEBUG=0 \
+        "$WEB_SERVICE" \
+        php bin/console sass:build --env=prod
+
+    success "Sass gebaut"
+else
+    info "Kein Sass-Bundle – sass:build übersprungen"
 fi
 
 if [[ -f "$SYMFONY_DIR/config/packages/asset_mapper.yaml" ]]; then
