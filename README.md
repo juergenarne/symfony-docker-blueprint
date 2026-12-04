@@ -12,9 +12,12 @@ Prüfen, ob ein Server betroffen ist:
 ```bash
 docker network inspect symfony-network --format '{{range .Containers}}{{.Name}} {{end}}'
 ```
-Stehen dort Container mehrerer Projekte: in **jedem** dieser Projektordner nach dem `git pull` `docker compose down && docker compose up -d` ausführen (nicht nur `up -d`, damit die Container das alte Netz verlassen). Danach das verwaiste alte Netz entfernen:
+Stehen dort Container mehrerer Projekte: in **jedem** dieser Projektordner nach dem `git pull` `docker compose down && docker compose up -d` ausführen (nicht nur `up -d`, damit die Container das alte Netz verlassen).
+
+**Achtung:** Ein Projekt mit `APP_NAME=symfony` (Vorgabe aus `.env.dist`) bekommt als neues Netz wieder genau `symfony-network` – es bleibt darin, nur ohne die anderen Projekte. Das Netz `symfony-network` deshalb **nur** löschen, wenn danach kein Container mehr darin hängt:
 ```bash
-docker network rm symfony-network
+docker network inspect symfony-network --format '{{range .Containers}}{{.Name}} {{end}}'   # leer?
+docker network rm symfony-network                                                          # nur dann
 ```
 `APP_NAME` muss je Projekt eindeutig sein (ist es ohnehin, da die Containernamen davon abhängen).
 
