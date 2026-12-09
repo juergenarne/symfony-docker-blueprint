@@ -71,3 +71,19 @@ services:
       - ${MARIADB_LOCAL_DIR}${MARIADB_DATA_DIR}:/var/lib/mysql
       - ${MARIADB_LOCAL_DIR}${MARIADB_CONF_DIR}:/etc/mysql/conf.d
       - ${MARIADB_LOCAL_DIR}${MARIADB_ETC_DIR}:/etc/mysql
+
+  # Optional: own vision model for photo recognition (e.g. b4a's "Foto" tab). Only starts with
+  # COMPOSE_PROFILES=ollama in .env - other projects never see it. No ports: only the app containers reach it,
+  # as http://ollama:11434 (RECOGNITION_URL in symfony/.env.local). Models live in docker/ollama (not in git).
+  ollama:
+    image: ollama/ollama
+    container_name: ${APP_NAME}-ollama
+    profiles: ["ollama"]
+    networks:
+      - symfony-network
+    restart: unless-stopped
+    environment:
+      OLLAMA_NUM_PARALLEL: 1
+      OLLAMA_KEEP_ALIVE: 10m
+    volumes:
+      - ./docker/ollama:/root/.ollama

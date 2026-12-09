@@ -20,6 +20,7 @@ DEFAULT_NODE_VERSION="24"
 WEB_SERVICE="web"
 DB_SERVICE="db"
 WORKER_SERVICE="worker"
+OLLAMA_SERVICE="ollama"
 
 DRY_RUN=false
 BRANCH=""
@@ -216,6 +217,13 @@ if [[ -z "$BRANCH" ]]; then
 fi
 HEALTH_URL="$(env_wert HEALTH_URL)"
 
+# optional Ollama container: only with the profile "ollama" in COMPOSE_PROFILES
+OLLAMA_AN=false
+if [[ ",$(env_wert COMPOSE_PROFILES | tr -d ' ')," == *",ollama,"* ]]; then
+    OLLAMA_AN=true
+fi
+OLLAMA_MODEL="$(env_wert OLLAMA_MODEL)"
+
 # ============================================
 # START
 # ============================================
@@ -304,6 +312,11 @@ if [[ "$DRY_RUN" == true ]]; then
     echo "6. Doctrine-Migrationen ausführen"
     echo "7. Symfony Cache aktualisieren"
     echo "8. Web-Container und Worker neu starten"
+    if [[ "$OLLAMA_AN" == true ]]; then
+        echo "   Ollama starten, Modell ${OLLAMA_MODEL:-(kein OLLAMA_MODEL – übersprungen)} laden"
+    else
+        echo "   Ollama: aus (COMPOSE_PROFILES ohne ollama)"
+    fi
     echo "9. Anwendung überprüfen (${HEALTH_URL:-keine HEALTH_URL – übersprungen})"
 
     echo
@@ -567,6 +580,22 @@ docker compose up -d "$WORKER_SERVICE"
 docker compose restart "$WORKER_SERVICE"
 
 success "Worker gestartet"
+
+if [[ "$OLLAMA_AN" == true ]]; then
+    info "Starte Ollama..."
+
+    docker compose up -d "$OLLAMA_SERVICE"
+
+    # holt das Modell beim ersten Mal (einige GB), danach nur ein kurzer Abgleich;
+    # ein Fehler bricht den Deploy nicht ab - die App läuft auch ohne Erkennung
+    if [[ -z "$OLLAMA_MODEL" ]]; then
+        warning "Kein OLLAMA_MODEL in .env – Modell nicht geladen"
+    elif docker compose exec -T "$OLLAMA_SERVICE" ollama pull "$OLLAMA_MODEL" >/dev/null; then
+        success "Ollama läuft, Modell $OLLAMA_MODEL bereit"
+    else
+        warning "Modell $OLLAMA_MODEL konnte nicht geladen werden – Log: docker compose logs --tail=50 $OLLAMA_SERVICE"
+    fi
+fi
 
 # ============================================
 # 13. HEALTH CHECK

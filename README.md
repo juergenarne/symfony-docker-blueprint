@@ -92,6 +92,8 @@ Project-specific settings in `.env`:
 | `DEPLOY_BRANCH` | branch `deploy.sh` deploys when called without argument |
 | `HEALTH_URL` | URL checked after each deploy (empty = skip) |
 | `NODE_VERSION` | fallback Node version for the npm step, if the app pins none (default `24`) |
+| `COMPOSE_PROFILES` | `ollama` switches on the optional Ollama container (empty = off) |
+| `OLLAMA_MODEL` | model `deploy.sh` pulls into Ollama (default `qwen2.5vl:3b`) |
 
 ### npm / Node in `deploy.sh`
 
@@ -111,6 +113,21 @@ container (the web image needs no Node). The versions are an optional agreement 
 - `./deploy.sh --dry-run` shows which versions would be used.
 
 Web (`APACHE_PORT`) and database (`MYSQL_PORT`) are bound to `127.0.0.1` only: the web app is reached through the nginx on the host (see `nginx.conf`), the database e.g. via SSH tunnel.
+
+### Ollama (optional, photo recognition)
+
+An own vision model next to the app, e.g. for the "Foto" tab of b4a. Off unless switched on - other projects are not
+affected. It has no port: only the app containers reach it, as `http://ollama:11434`.
+
+1. RAM: `free -h` - `qwen2.5vl:3b` needs about 3.5 GB in the column *available*; with less use `moondream`.
+2. In `.env`: `COMPOSE_PROFILES=ollama` (and `OLLAMA_MODEL` if not `qwen2.5vl:3b`).
+3. In the app's `symfony/.env.local`: `RECOGNITION_URL=http://ollama:11434` (b4a; plus `RECOGNITION_MODEL` for
+   another model).
+4. In the host nginx `proxy_read_timeout 120s;` (see `nginx.conf`), then `nginx -t && systemctl reload nginx` -
+   a recognition takes up to a minute on a CPU.
+5. `./deploy.sh` - starts Ollama and pulls the model (about 3 GB the first time, kept in `docker/ollama`).
+
+Check: `docker compose ps ollama`, `docker compose exec ollama ollama list`.
 
 Recurring jobs: use Symfony Scheduler in the app and set `WORKER_TRANSPORTS=scheduler_<name>` - no host crontab needed.
 
