@@ -11,7 +11,7 @@ SYMFONY_DIR="$BASE_DIR/symfony"
 BACKUP_DIR="$BASE_DIR/backups"
 
 # Fallback, falls weder Argument noch DEPLOY_BRANCH in .env gesetzt ist
-DEFAULT_BRANCH="master"
+DEFAULT_BRANCH="ollama"
 
 # Fallback für den npm-Schritt, falls weder die App (.nvmrc, .node-version, engines.node)
 # noch NODE_VERSION in .env eine Node-Version vorgibt
